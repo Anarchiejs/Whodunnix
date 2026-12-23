@@ -1,0 +1,27 @@
+[Unit]
+Description=Whodunnix : historique des changements de réglages
+
+[Service]
+ExecStart=%h/.local/bin/whodunnix veille
+Restart=on-failure
+RestartSec=30
+
+# Discret : passe après tout le reste.
+Nice=10
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryHigh=100M
+MemoryMax=200M
+
+# Peut lire les réglages, n'écrit que dans son dépôt, et n'a aucun accès au réseau.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/whodunnix
+# dconf y tient un petit fichier de coordination.
+ReadWritePaths=-%t/dconf
+PrivateTmp=yes
+PrivateNetwork=yes
+
+[Install]
+WantedBy=default.target
