@@ -336,7 +336,7 @@ test "un journal de la version 1 est repris avec tout son historique" {
         \\DROP TABLE bavard;
         \\DROP TABLE essai;
         \\DROP TABLE enquete;
-        \\INSERT INTO v1 SELECT * FROM changement;
+        \\INSERT INTO v1 SELECT id, element, date_ns, type, genre, empreinte, droits, raison FROM changement;
         \\DROP TABLE changement;
         \\ALTER TABLE v1 RENAME TO changement;
         \\CREATE INDEX changement_element ON changement(element, date_ns, id);
@@ -355,6 +355,40 @@ test "un journal de la version 1 est repris avec tout son historique" {
     try e.ecrire("dconf/user", "binaire");
     e.bureau = .{ .cles = &.{.{ .chemin = "dconf:/a/b", .valeur = "1" }} };
     try testing.expectEqual(1, (try e.balayer()).departs_cles);
+}
+
+test "auteur : enregistré s'il est connu, y compris pour un dossier supprimé" {
+    var e: Essai = try .init();
+    defer e.deinit();
+    const arena = e.arena.allocator();
+    var env: std.process.Environ.Map = .init(arena);
+    var auteurs: @import("auteurs.zig").Auteurs = .{ .gpa = testing.allocator, .io = io, .env = &env, .chemin_prise = "/nulle/part" };
+    defer auteurs.deinit();
+    try e.ecrire("app/a.conf", "1");
+    try e.ecrire("app/b.conf", "1");
+    try e.ecrire("app/sous/c.conf", "1");
+    try e.ecrire("app/vieux.conf", "1");
+    _ = try e.balayer();
+
+    try e.ecrire("app/a.conf", "2");
+    try e.ecrire("app/b.conf", "2");
+    try e.ecrire("app/vieux.conf", "2");
+    try e.config.deleteTree(io, "app/sous");
+    var nom: @import("programme.zig").Nom = .{ .taille = 5 };
+    @memcpy(nom.tampon[0..5], "copyq");
+    try auteurs.noter("app/a.conf", .{ .auteur = nom, .date_ns = e.instant() });
+    try auteurs.noter("app/sous", .{ .auteur = nom, .date_ns = e.instant() });
+    // Un signal trop ancien n'explique rien.
+    try auteurs.noter("app/vieux.conf", .{ .auteur = nom, .date_ns = e.instant() - 10 * std.time.ns_per_min });
+    _ = try e.depot.balayer(arena, .{ .racine = e.config, .chemin_racine = "/faux", .regles = .{}, .bureau = e.bureau, .auteurs = &auteurs });
+
+    const liste = try e.depot.changements(arena, 0, null);
+    try testing.expectEqual(4, liste.len);
+    for (liste) |c| {
+        const connu = std.mem.eql(u8, c.chemin, "app/a.conf") or std.mem.eql(u8, c.chemin, "app/sous/c.conf");
+        errdefer std.debug.print("pour {s}\n", .{c.chemin});
+        if (connu) try testing.expectEqualStrings("copyq", c.auteur.?) else try testing.expectEqual(null, c.auteur);
+    }
 }
 
 test "évolutions : ce qui a changé pendant une période, et l'état d'avant" {

@@ -12,8 +12,12 @@ pub const Reponse = enum { marche, casse, inconnu };
 pub const Etape = union(enum) {
     controle_avant,
     controle_apres,
-    /// Nombre d'essais de recherche encore nécessaires, celui-ci compris.
-    recherche: usize,
+    recherche: struct {
+        /// Nombre d'essais encore nécessaires au plus, celui-ci compris.
+        reste: usize,
+        /// Les changements encore suspects.
+        suspects: []const usize,
+    },
     verification,
     complice,
 };
@@ -135,7 +139,7 @@ fn chercher(arena: Allocator, p: Probleme, oracle: anytype, applique: []bool, po
         const coupe = choisirCoupe(p, liste, bon, mauvais, douteux) orelse break;
         poser(applique, portee, liste[0..coupe]);
         if (fixe) |i| applique[i] = true;
-        switch (try oracle.demander(applique, if (fixe == null) .{ .recherche = essaisPour(mauvais - bon) } else .complice)) {
+        switch (try oracle.demander(applique, if (fixe == null) .{ .recherche = .{ .reste = essaisPour(mauvais - bon), .suspects = liste[bon..mauvais] } } else .complice)) {
             .marche => bon = coupe,
             .casse => mauvais = coupe,
             .inconnu => {

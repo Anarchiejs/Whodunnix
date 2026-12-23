@@ -125,6 +125,10 @@ clavier() {
     # Une application qui plante est signalée sans attendre la réponse.
     sortie=$( (sleep 1; echo q) | "$programme" enquete --depuis repere -- sh -c 'kill -SEGV $$' 2>&1)
     contient "a planté, signal 11"
+    # Une réponse immédiate tombe pendant la préparation de l'essai : rien ne doit y survivre.
+    for i in 1 2 3 4 5 6 7 8; do printf 'q\n' | "$programme" enquete --depuis repere -- sleep 97531 > /dev/null 2>&1; done
+    sleep 0.3
+    ! pgrep -f '__interieur.*sleep 97531' > /dev/null || echec "un essai a survécu à son enquête"
     ! ls -d "$XDG_RUNTIME_DIR"/whodunnix-essai-* > /dev/null 2>&1 || echec "dossier de travail non effacé"
 }
 

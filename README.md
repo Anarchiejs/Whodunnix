@@ -41,6 +41,20 @@ systemctl --user enable --now whodunnix.service
 
 L'historique commence à ce moment-là. Rien d'antérieur ne peut être retrouvé.
 
+### Facultatif : la fenêtre
+
+Une fenêtre GTK permet de tout faire à la souris : parcourir l'historique, mener une enquête et réparer. Pour la construire, il faut `libgtk-4-dev` et `libadwaita-1-dev`. Depuis le dossier `interface/` :
+
+```bash
+zig build -Doptimize=safe --prefix ~/.local
+```
+
+Whodunnix apparaît alors dans le menu, sous Accessoires.
+
+### Facultatif : le nom du programme responsable
+
+L'historique indique quel programme a modifié un réglage du bureau. Pour les fichiers, le noyau réserve cette information à root : il faut un petit service système en plus. L'installation est décrite dans [PLAN.md](PLAN.md), étape 8. Sans lui, seul ce nom manque.
+
 ## Au quotidien
 
 Quand tout marche, pose un repère. Il servira de point de départ :
@@ -59,6 +73,7 @@ whodunnix enquete NOM --depuis repere
 |---|---|
 | `historique [--app NOM] [--depuis DATE]` | liste les changements |
 | `historique NUMÉRO` | montre les lignes changées |
+| `paquets [--app NOM] [--depuis DATE]` | liste les paquets installés, mis à jour ou supprimés |
 | `enquete NOM --depuis DATE` | cherche le coupable |
 | `enquete --reprendre` | reprend une enquête interrompue |
 | `restaurer NUMÉRO` | annule un changement, après confirmation |
@@ -97,7 +112,8 @@ L'historique garde 90 jours, dans la limite de 1 Go.
 
 ## Limites
 
-- Seuls `~/.config` et les réglages dconf sont suivis, ni les paquets ni les données des applications.
+- Seuls `~/.config` et les réglages dconf sont suivis, pas les données des applications.
+- Les paquets sont affichés, mais une enquête ne peut pas essayer une ancienne version d'un paquet.
 - Les applications Flatpak et Snap ne peuvent pas être essayées.
 - Sans réseau par défaut. Avec `--reseau`, les applications Electron (VS Code, Discord…) ne démarrent pas.
 - Le thème affiché est celui du bureau actuel, sauf avec `--ecran-separe`.

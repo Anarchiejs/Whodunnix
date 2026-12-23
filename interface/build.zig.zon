@@ -1,0 +1,17 @@
+.{
+    .name = .whodunnix_fenetre,
+    .version = "0.0.0",
+    .fingerprint = 0x2345d2a7a6740b74,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .gobject = .{
+            .url = "https://github.com/ianprime0509/zig-gobject/releases/download/v0.3.3/bindings-gnome50.tar.zst",
+            .hash = "gobject-0.3.3-Skun7DUZgAGlvnk7GIqWakVMZaIhnAsu8YzvfJGpOex5",
+        },
+        .sqlite = .{
+            .url = "git+https://github.com/vrischmann/zig-sqlite#1eba1e490629897e71dc3a23aad6fe9a319e0c82",
+            .hash = "sqlite-3.48.0-F2R_azOoDgB4eu7BHE5c8WtBnKufFQnhD1xqD5TgTxg4",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "donnees" },
+}

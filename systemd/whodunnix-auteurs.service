@@ -1,0 +1,31 @@
+[Unit]
+Description=Whodunnix : nom du programme qui modifie un réglage
+
+[Service]
+# Hors du dossier personnel : un programme lancé en root ne doit pas être modifiable par l'utilisateur.
+ExecStart=/usr/local/libexec/whodunnix-auteurs
+RuntimeDirectory=whodunnix
+Restart=on-failure
+RestartSec=30
+
+Nice=10
+MemoryMax=30M
+
+# Surveiller le disque, et retrouver le nom d'un dossier d'après son identifiant. Rien d'autre.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

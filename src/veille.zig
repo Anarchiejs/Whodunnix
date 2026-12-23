@@ -12,6 +12,7 @@ const filtre = @import("filtre.zig");
 const balayage = @import("balayage.zig");
 const dconf = @import("dconf.zig");
 const depot = @import("depot.zig");
+const Auteurs = @import("auteurs.zig").Auteurs;
 
 const log = std.log.scoped(.veille);
 
@@ -48,6 +49,8 @@ pub const Veille = struct {
     chemin_racine: [:0]const u8,
     bureau: depot.Bureau,
     reglage: Reglage,
+    /// Facultatif : dit quel programme est à l'origine d'un changement.
+    auteurs: ?*Auteurs = null,
 
     fd: i32,
     chemins: std.AutoHashMapUnmanaged(i32, []const u8) = .empty,
@@ -96,6 +99,7 @@ pub const Veille = struct {
 
     /// Surveille d'abord, balaie ensuite : ce qui change entre les deux n'échappe pas.
     pub fn demarrer(v: *Veille) !void {
+        if (v.auteurs) |a| a.relier();
         try v.surveillerSous("");
         try v.balayerTout();
         log.info("{d} dossiers surveillés", .{v.chemins.count()});
@@ -111,8 +115,15 @@ pub const Veille = struct {
         for (v.lots.values()) |lot| echeance = @min(echeance, lot.echeance(v.reglage));
         const attente = std.math.clamp(echeance - v.maintenantMs(), 0, max_ms);
 
-        var attendus = [_]std.posix.pollfd{.{ .fd = v.fd, .events = std.posix.POLL.IN, .revents = 0 }};
-        if (try std.posix.poll(&attendus, @intCast(@min(attente, std.math.maxInt(i32)))) > 0) try v.lireSignaux();
+        const autres: [2]i32 = if (v.auteurs) |a| a.descripteurs() else .{ -1, -1 };
+        var attendus: [3]std.posix.pollfd = undefined;
+        for (&attendus, [_]i32{ v.fd, autres[0], autres[1] }) |*attendu, fd| {
+            attendu.* = .{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 };
+        }
+        if (try std.posix.poll(&attendus, @intCast(@min(attente, std.math.maxInt(i32)))) > 0) {
+            if (attendus[0].revents != 0) try v.lireSignaux();
+            if (attendus[1].revents != 0 or attendus[2].revents != 0) try v.auteurs.?.lire();
+        }
 
         const t = v.maintenantMs();
         if (t >= v.prochain_complet_ms) return v.balayerTout();
@@ -227,6 +238,7 @@ pub const Veille = struct {
             .chemin_racine = v.chemin_racine,
             .regles = v.regles,
             .bureau = v.bureau,
+            .auteurs = v.auteurs,
             .portee = .{ .partie = .{ .touches = touches.items, .volumineuses = v.volumineuses } },
         }) catch |err| switch (err) {
             error.OutOfMemory, error.Canceled => return err,
@@ -256,6 +268,8 @@ pub const Veille = struct {
     fn balayerTout(v: *Veille) !void {
         var arena: std.heap.ArenaAllocator = .init(v.gpa);
         defer arena.deinit();
+        // Le service a pu être installé ou relancé depuis.
+        if (v.auteurs) |a| a.relier();
         v.rechargerMemoire() catch |err| switch (err) {
             error.OutOfMemory, error.Canceled => return err,
             else => log.warn("règles illisibles ({t}), les précédentes restent en vigueur", .{err}),
@@ -265,6 +279,7 @@ pub const Veille = struct {
             .chemin_racine = v.chemin_racine,
             .regles = v.regles,
             .bureau = v.bureau,
+            .auteurs = v.auteurs,
         }) catch |err| switch (err) {
             // Rien ne s'arrangerait en réessayant.
             error.OutOfMemory, error.Canceled, error.AutreRacine => return err,

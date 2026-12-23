@@ -127,16 +127,35 @@ Whodunnix/
 │   ├── apps.zig         recherche dans les fichiers .desktop
 │   ├── bac.zig          préparation et lancement de bwrap
 │   ├── recherche.zig    dichotomie, sans aucun accès au disque
-│   ├── enquete.zig      dialogue avec l'utilisateur
+│   ├── conduite.zig     conduite de l'enquête, commune aux deux interfaces
+│   ├── enquete.zig      dialogue dans le terminal
 │   ├── clavier.zig      questions posées dans le terminal
+│   ├── paquets.zig      lecture du journal de dpkg
+│   ├── auteurs.zig      programme responsable, côté utilisateur
+│   ├── auteurs_service.zig  service root, programme séparé
+│   ├── programme.zig    nom d'un programme d'après son numéro
+│   ├── noyau.zig        ce que l'interface graphique utilise
 │   └── restaurer.zig    retour à une ancienne version
+├── interface/           fenêtre GTK, projet Zig séparé
+│   └── src/
+│       ├── main.zig         fenêtre et navigation
+│       ├── historique.zig   écran Historique
+│       ├── enquete.zig      écran Enquête et coupable
+│       ├── travail.zig      l'enquête, dans son propre fil
+│       ├── comparaison.zig  avant et après, lignes changées
+│       ├── reparation.zig   confirmation, réparation, retour en arrière
+│       └── outils.zig       briques communes
 ├── tests/
 │   ├── temoin.sh        application factice qui casse sur commande
 │   ├── isolation.sh     vérification du bac à sable
 │   ├── enquete.sh       huit enquêtes complètes
 │   ├── restaurer.sh     réparations, annulations et refus
+│   ├── auteurs.sh       programme responsable, sans privilège
+│   ├── auteurs-root.sh  essai du service root, à lancer à la main
 │   └── scenario-50.sh   critère de réussite de la version 1
-└── systemd/whodunnix.service
+└── systemd/
+    ├── whodunnix.service          veille, sans privilège
+    └── whodunnix-auteurs.service  service root facultatif
 ```
 
 ### Stockage
@@ -360,6 +379,7 @@ La commande est `whodunnix essayer APP --date DATE`. Sans `--date`, elle utilise
 - Tout le dossier personnel est simulé en mémoire, pas seulement `~/.config` : une application ne peut donc modifier aucun document. Le reste du disque est en lecture seule.
 - Un essai dure tant qu'un processus de l'application existe, car beaucoup de lanceurs se terminent aussitôt.
 - Le bus de session, le trousseau de mots de passe et l'agent SSH restent cachés.
+- Un essai n'est coupé qu'une fois vraiment démarré. Coupé pendant sa préparation, `bwrap` laissait parfois l'application lui survivre : 22 fois sur 576 sous forte charge, 0 depuis la correction du 23 décembre 2026. Ctrl+C passe par le même chemin.
 - Les applications Electron renoncent à leur propre bac à sable, impossible dans le nôtre. C'est réservé aux essais sans réseau. Avec `--reseau`, elles ne démarrent pas.
 - Les AppImage se décompressent au lieu de se monter.
 
@@ -447,15 +467,102 @@ La commande est `whodunnix essayer APP --date DATE`. Sans `--date`, elle utilise
 
 **Fini quand** les quatre critères du chapitre 1 sont remplis. Vérifié à chaque lancement des tests, sauf xed et Nemo, essayés à la main.
 
-### Étape 8 : étendre
+### Étape 8 : étendre (en cours)
 
-À prendre dans l'ordre, un ajout à la fois :
+À prendre dans l'ordre, un ajout à la fois.
 
-1. **Paquets.** Lire `/var/log/dpkg.log` et `/var/log/apt/history.log` pour placer installations et mises à jour dans l'historique. D'abord les afficher, sans les rejouer : revenir à un ancien paquet demande de le retrouver avec ses dépendances.
-2. **Programme responsable.** Un petit service séparé utilise fanotify. Il lui faut root, car le noyau ne donne pas le numéro du programme à un utilisateur normal. Il transmet seulement la date, le fichier et le nom du programme.
-3. **Flatpak.** Suivre `~/.var/app/*/config`, puis trouver comment lancer ces applications avec d'anciens réglages. **À vérifier :** Flatpak utilise déjà `bwrap`, et l'imbrication peut être refusée.
-4. **Bureau entier.** Rejouer Cinnamon dans une fenêtre `Xephyr` pour enquêter sur un tableau de bord ou une extension. **À vérifier.** En version 1, les réglages du bureau sont suivis et testés seulement à travers une application.
-5. **Interface.** Une version terminal avec libvaxis, ou une fenêtre GTK avec zig-gobject.
+#### 1. Paquets (terminé le 23 décembre 2026)
+
+- [x] Lire `/var/log/dpkg.log` et ses archives compressées, sans rien stocker de plus
+- [x] Les afficher dans `historique`, regroupés par installation, et en détail avec `whodunnix paquets`
+- [x] Les signaler quand une enquête conclut que la cause n'est pas dans les réglages, en commençant par le paquet de l'application
+
+Ils sont affichés, pas rejoués : revenir à un ancien paquet demande de le retrouver avec ses dépendances. Les mises à jour Flatpak ne sont pas lues.
+
+#### 2. Programme responsable (terminé et installé le 23 décembre 2026)
+
+- [x] Réglages du bureau : lire sur le bus de session qui demande la modification à dconf. Aucun droit spécial n'est requis
+- [x] Fichiers : un service séparé, `whodunnix-auteurs`, utilise fanotify, que le noyau réserve à root
+- [x] Enregistrer le nom avec le changement, et l'afficher dans `historique` et à la fin d'une enquête
+- [x] Essayer le service root : `sh tests/auteurs-root.sh`. Il n'est pas lancé par `zig build test`, car il demande sudo
+- [x] L'installer sur la machine (23 décembre 2026, 14:28)
+
+**Choix faits en construisant**
+
+- Le service root est un programme à part, de moins de 300 lignes. Il ne lit aucun contenu, n'écrit aucun fichier et n'accepte aucune demande. Chaque utilisateur ne reçoit que les événements de son propre `~/.config`.
+- Il s'installe dans `/usr/local/libexec`, qui appartient à root. Le lancer depuis le dossier personnel permettrait à n'importe quel programme de l'utilisateur de le remplacer.
+- Pour `python3` ou `sh`, c'est le nom du script qui est retenu, jamais le code passé avec `-c`.
+- Sans ce service, tout continue de marcher : le nom manque, c'est tout.
+
+**Mesures**
+
+| Situation | Processeur | Mémoire |
+|---|---|---|
+| Usage courant de la machine, 10 s | 0,6 % d'un cœur | 1,3 Mo |
+| 20 000 écritures d'affilée sur le disque | 18 µs par écriture | 1,3 Mo |
+
+Le service voit passer les événements de tout le disque, puis ne garde que ceux de `~/.config`. S'il devenait gênant, mémoriser les dossiers déjà écartés réduirait ce coût.
+
+Le premier essai a révélé un plantage : le noyau aligne ses événements sur 4 octets et non 8. L'essai envoie maintenant une rafale de 400 fichiers et vérifie que le service y survit.
+
+**Limite connue :** une commande très brève, comme `cp` ou `gsettings set`, peut se terminer avant que son nom soit lu. Il manque alors, mais il n'est jamais inventé.
+
+**Installer le service root**
+
+```bash
+zig build auteurs -Doptimize=safe
+sudo install -Dm755 zig-out/bin/whodunnix-auteurs /usr/local/libexec/whodunnix-auteurs
+sudo install -Dm644 systemd/whodunnix-auteurs.service /etc/systemd/system/whodunnix-auteurs.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now whodunnix-auteurs.service
+systemctl --user restart whodunnix.service
+```
+
+Pour le retirer : `sudo systemctl disable --now whodunnix-auteurs.service`, puis supprimer ces deux fichiers.
+
+#### 3. Flatpak
+
+Suivre `~/.var/app/*/config`, puis trouver comment lancer ces applications avec d'anciens réglages. **À vérifier :** Flatpak utilise déjà `bwrap`, et l'imbrication peut être refusée.
+
+#### 4. Bureau entier
+
+Rejouer Cinnamon dans une fenêtre `Xephyr` pour enquêter sur un tableau de bord ou une extension. **À vérifier.** Pour l'instant, les réglages du bureau sont suivis et testés seulement à travers une application.
+
+#### 5. Interface
+
+Une fenêtre GTK 4 avec libadwaita, écrite en Zig avec [zig-gobject](https://github.com/ianprime0509/zig-gobject), dans `interface/`. Elle utilise directement le code de Whodunnix par `src/noyau.zig`, et reste un programme séparé pour que la veille garde sa légèreté.
+
+**Essai de faisabilité réussi le 23 décembre 2026.** L'écran Historique s'ouvre avec les vraies données, et un clic affiche le détail.
+
+| Mesure | Résultat |
+|---|---|
+| Première construction | 5,5 s |
+| Ouverture | 0,3 s |
+| Au repos, sur le vrai écran | 1 % d'un cœur au plus, 130 Mo de mémoire |
+| Taille du programme | 10 Mo |
+
+- [x] Dessiner la maquette des trois écrans
+- [x] Vérifier que Zig, GTK et libadwaita fonctionnent ensemble
+- [x] Installer `libgtk-4-dev` et `libadwaita-1-dev`, nécessaires pour construire l'interface, pas pour l'utiliser
+- [x] Écran Historique : filtres, repères, paquets, vraies lignes changées, réparation avec confirmation et retour en arrière
+- [x] Écran Enquête : choix de l'application et de la date, essais, pause et reprise
+- [x] Écran Coupable, avec réparation et retour en arrière
+- [x] Icône et entrée dans le menu des applications (`interface/donnees/`)
+- [ ] Test automatique de la fenêtre. Pour l'instant, le parcours est vérifié à la main dans un faux dossier personnel
+
+La réparation est la même que dans le terminal : `restaurer.zig` prépare et vérifie, chaque interface se charge seulement de l'affichage. La fenêtre s'adapte à toutes les largeurs et suit le thème du système.
+
+Construire et installer, avec l'icône et l'entrée de menu, depuis le dossier `interface/` :
+
+```bash
+zig build -Doptimize=safe --prefix ~/.local
+```
+
+**Comment l'enquête reste fluide :** elle tourne dans un fil à part (`travail.zig`), avec sa propre connexion à l'historique. Ce fil ne touche à aucun élément de la fenêtre : il lui envoie des messages, et elle lui répond par une simple valeur. Fermer la fenêtre arrête l'application essayée et met l'enquête en pause.
+
+La conduite de l'enquête (`conduite.zig`) est la même pour le terminal et la fenêtre. Une enquête commencée dans l'un se reprend dans l'autre, sauf avec `--test` ou une commande précise, réservés au terminal.
+
+**Vérifié à la souris**, dans un faux dossier personnel : la barre d'outils masquée de xed trouvée en deux réponses parmi 22 changements, puis réparée et remise ; recherche longue, pause, reprise, xed fermé avant la réponse, fenêtre fermée en plein essai (0,2 s, aucun processus restant), cause extérieure aux réglages.
 
 ## 7. Les risques
 
@@ -471,7 +578,7 @@ La commande est `whodunnix essayer APP --date DATE`. Sans `--date`, elle utilise
 
 ## 8. Règles de travail
 
-- Les tests utilisent un faux dossier personnel créé pour l'occasion, jamais `~/.config`.
+- Les tests utilisent un faux dossier personnel créé pour l'occasion, jamais `~/.config`. Ce dossier est mis en place **avant** de démarrer un bus D-Bus : le service dconf hérite de l'environnement du bus. Le 23 décembre 2026, un test qui faisait l'inverse a modifié deux clés de la vraie base. Elles ont été remises à l'identique, et le test contrôle maintenant la vraie base avant et après.
 - Seul `restaurer.zig` écrit dans les vrais réglages, après un accord explicite.
 - Rien ne sort de la machine.
 - Un commit par case cochée, et `zig build test` réussi avant chaque commit.
@@ -485,4 +592,4 @@ Il reste deux contrôles, qui demandent du temps plutôt que du code :
 - la consommation de la veille après une journée complète ;
 - une enquête sur une vraie panne du quotidien.
 
-La suite est l'étape 8, un ajout à la fois.
+L'étape 8 a commencé : les paquets sont faits. Le programme responsable l'est aussi, avec le service root installé le 23 décembre 2026 à 14:28. La suite serait Flatpak, dont il faut d'abord vérifier la faisabilité.

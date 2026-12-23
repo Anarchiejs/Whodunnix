@@ -7,6 +7,8 @@ const Map = std.process.Environ.Map;
 
 pub const App = struct {
     nom: []const u8,
+    /// Nom dans la langue de l'utilisateur.
+    titre: []const u8 = "",
     /// Nom de sa fiche `.desktop`, s'il y en a une.
     id: []const u8 = "",
     argv: []const []const u8,
@@ -51,6 +53,29 @@ pub fn trouver(arena: Allocator, io: Io, env: *const Map, demande: []const u8) !
     return error.AppIntrouvable;
 }
 
+/// Les applications qu'une enquête peut ouvrir dans une fenêtre, par ordre alphabétique.
+pub fn lister(arena: Allocator, io: Io, env: *const Map) ![]App {
+    var liste: std.ArrayList(App) = .empty;
+    for (try lireFiches(arena, io, env)) |f| {
+        if (f.genre == .native and !f.cachee and !f.app.terminal) try liste.append(arena, f.app);
+    }
+    std.mem.sort(App, liste.items, {}, struct {
+        fn avant(_: void, a: App, b: App) bool {
+            return std.ascii.lessThanIgnoreCase(a.titre, b.titre);
+        }
+    }.avant);
+    return liste.items;
+}
+
+/// `fr_FR.UTF-8` → `fr`.
+fn langueDe(env: *const Map) []const u8 {
+    for ([_][]const u8{ "LC_ALL", "LC_MESSAGES", "LANG" }) |variable| {
+        const valeur = env.get(variable) orelse continue;
+        if (valeur.len >= 2) return valeur[0 .. std.mem.findAny(u8, valeur, "_.@") orelse valeur.len];
+    }
+    return "";
+}
+
 fn dansPath(arena: Allocator, io: Io, env: *const Map, demande: []const u8) !bool {
     if (std.mem.findScalar(u8, demande, '/') != null) return executable(io, demande);
     var it = std.mem.tokenizeScalar(u8, env.get("PATH") orelse "", ':');
@@ -89,13 +114,13 @@ fn lireFiches(arena: Allocator, io: Io, env: *const Map) ![]Fiche {
             std.mem.replaceScalar(u8, id, '/', '-');
             if ((try vues.getOrPut(arena, id)).found_existing) continue;
             const texte = dir.readFileAlloc(io, entree.path, arena, .limited(1 << 20)) catch continue;
-            if (try analyser(arena, id, texte)) |fiche| try fiches.append(arena, fiche);
+            if (try analyser(arena, id, texte, langueDe(env))) |fiche| try fiches.append(arena, fiche);
         }
     }
     return fiches.items;
 }
 
-fn analyser(arena: Allocator, id: []const u8, texte: []const u8) !?Fiche {
+fn analyser(arena: Allocator, id: []const u8, texte: []const u8, langue: []const u8) !?Fiche {
     var f: Fiche = .{ .id = id, .app = .{ .nom = id, .id = id, .argv = &.{} }, .noms = &.{}, .genre = .native, .cachee = false };
     var noms: std.ArrayList([]const u8) = .empty;
     var dedans = false;
@@ -119,6 +144,7 @@ fn analyser(arena: Allocator, id: []const u8, texte: []const u8) !?Fiche {
             try noms.append(arena, valeur);
         } else if (std.mem.startsWith(u8, cle, "Name[")) {
             try noms.append(arena, valeur);
+            if (langue.len > 0 and std.mem.eql(u8, cle[5 .. cle.len - 1], langue)) f.app.titre = valeur;
         } else if (std.mem.eql(u8, cle, "Exec")) {
             f.app.argv = try decouper(arena, valeur) orelse return null;
         } else if (std.mem.eql(u8, cle, "Path")) {
@@ -137,6 +163,7 @@ fn analyser(arena: Allocator, id: []const u8, texte: []const u8) !?Fiche {
     }
     if (f.app.argv.len == 0) return null;
     f.noms = noms.items;
+    if (f.app.titre.len == 0) f.app.titre = f.app.nom;
     const prog = programme(f.app.argv);
     if (std.mem.eql(u8, std.fs.path.basename(prog), "flatpak")) f.genre = .flatpak;
     if (std.mem.startsWith(u8, prog, "/snap/") or std.mem.eql(u8, std.fs.path.basename(prog), "snap")) f.genre = .snap;
@@ -254,6 +281,13 @@ test "trouver" {
         try testing.expectEqual(1, app.argv.len);
         try testing.expectEqualStrings("xed", app.argv[0]);
     }
+    try env.put("LANG", "fr_FR.UTF-8");
+    const liste = try lister(arena, io, &env);
+    // Ni Flatpak, ni Snap, ni application de terminal, ni fiche supprimée.
+    try testing.expectEqual(3, liste.len);
+    try testing.expectEqualStrings("Réglages", liste[0].titre);
+    try testing.expectEqualStrings("Thèmes", liste[1].titre);
+    try testing.expectEqualStrings("Éditeur de texte", liste[2].titre);
     const outil = try trouver(arena, io, &env, "outil");
     try testing.expectEqualStrings("/opt/mon outil", outil.argv[0]);
     try testing.expectEqualStrings("/opt", outil.dossier.?);

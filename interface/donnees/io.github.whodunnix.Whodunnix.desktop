@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Whodunnix
+Comment=Find which setting broke an application
+Comment[fr]=Retrouver le réglage qui a cassé une application
+Keywords=settings;history;undo;broken;
+Keywords[fr]=réglages;historique;annuler;panne;enquête;
+Exec=whodunnix-fenetre
+Icon=io.github.whodunnix.Whodunnix
+Categories=Utility;
+StartupNotify=true
+StartupWMClass=whodunnix-fenetre

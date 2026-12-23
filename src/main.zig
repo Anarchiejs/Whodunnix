@@ -11,8 +11,11 @@ const historique = @import("historique.zig");
 const veille = @import("veille.zig");
 const apps = @import("apps.zig");
 const bac = @import("bac.zig");
+const conduite = @import("conduite.zig");
 const enquete = @import("enquete.zig");
 const restaurer = @import("restaurer.zig");
+const paquets = @import("paquets.zig");
+const auteurs = @import("auteurs.zig");
 const Clavier = @import("clavier.zig").Clavier;
 
 const aide =
@@ -26,6 +29,8 @@ const aide =
     \\      --app NOM            seulement ceux d'une application
     \\      --depuis DATE        seulement les plus récents
     \\  historique NUMÉRO        montre les lignes changées
+    \\  paquets                  affiche les paquets installés, mis à jour ou supprimés
+    \\      --app NOM, --depuis DATE
     \\  enquete APP --depuis DATE
     \\                           cherche le réglage qui a cassé APP depuis cette date
     \\      --test COMMANDE      cette commande répond à ta place (0 : ça marche)
@@ -68,13 +73,35 @@ const Commande = union(enum) {
     etat: etat.Vue,
     balayer,
     veille,
-    historique: struct { app: ?[]const u8 = null, depuis: ?[]const u8 = null },
+    historique: Periode,
+    paquets: Periode,
     changement: i64,
     essayer: Essayer,
     enquete: Enqueter,
     repere: []const u8,
     oublier: struct { chemin: []const u8, oui: bool = false },
     restaurer: struct { id: i64, oui: bool },
+};
+
+const Periode = struct {
+    app: ?[]const u8 = null,
+    depuis: ?[]const u8 = null,
+
+    fn lire(args: []const []const u8) error{Usage}!Periode {
+        var p: Periode = .{};
+        var i: usize = 0;
+        while (i < args.len) : (i += 2) {
+            if (i + 1 == args.len) return error.Usage;
+            const champ = if (std.mem.eql(u8, args[i], "--app"))
+                &p.app
+            else if (std.mem.eql(u8, args[i], "--depuis"))
+                &p.depuis
+            else
+                return error.Usage;
+            champ.* = args[i + 1];
+        }
+        return p;
+    }
 };
 
 const Enqueter = struct {
@@ -167,20 +194,9 @@ fn lireCommande(args: []const []const u8) error{Usage}!Commande {
             if (suite.len == 1) return .{
                 .changement = try lireNumero(suite[0]),
             };
-            var h: @FieldType(Commande, "historique") = .{};
-            var i: usize = 0;
-            while (i < suite.len) : (i += 2) {
-                if (i + 1 == suite.len) return error.Usage;
-                const champ = if (std.mem.eql(u8, suite[i], "--app"))
-                    &h.app
-                else if (std.mem.eql(u8, suite[i], "--depuis"))
-                    &h.depuis
-                else
-                    return error.Usage;
-                champ.* = suite[i + 1];
-            }
-            return .{ .historique = h };
+            return .{ .historique = try .lire(suite) };
         },
+        .paquets => return .{ .paquets = try .lire(suite) },
         .essayer => return .{ .essayer = try .lire(suite) },
         .enquete => return .{ .enquete = try .lire(suite) },
         .repere => return if (suite.len == 1 and suite[0].len > 0) .{ .repere = suite[0] } else error.Usage,
@@ -278,6 +294,7 @@ const Contexte = struct {
             },
             .veille => try c.veiller(),
             .historique => |h| try c.montrerHistorique(h.app, h.depuis),
+            .paquets => |p| try c.montrerPaquets(p),
             .changement => |id| {
                 var d = try c.ouvrirDepot(false);
                 defer d.fermer();
@@ -365,6 +382,11 @@ const Contexte = struct {
         if (try d.purger(.{})) try c.sortie.writeAll("Les changements les plus anciens ont été retirés (limite : 90 jours ou 1 Go).\n");
     }
 
+    /// La variable ne sert qu'aux tests.
+    fn priseAuteurs(c: Contexte) []const u8 {
+        return c.env.get("WHODUNNIX_AUTEURS") orelse auteurs.prise;
+    }
+
     fn veiller(c: Contexte) !void {
         var d = try c.ouvrirDepot(true);
         defer d.fermer();
@@ -382,6 +404,9 @@ const Contexte = struct {
             .{},
         );
         defer v.deinit();
+        var noms: auteurs.Auteurs = .{ .gpa = std.heap.c_allocator, .io = c.io, .env = c.env, .chemin_prise = c.priseAuteurs() };
+        defer noms.deinit();
+        v.auteurs = &noms;
         v.demarrer() catch |err| switch (err) {
             error.AutreRacine => return arreter("L'historique enregistré concerne un autre dossier que {s}.", .{reglages.chemin}),
             else => return err,
@@ -420,6 +445,10 @@ const Contexte = struct {
         const verrou = try d.verrouVeille();
         if (verrou) |fichier| fichier.close(c.io);
         try c.sortie.print("\nVeille : {s}\n", .{if (verrou == null) "en cours" else "arrêtée"});
+        try c.sortie.print("Programmes responsables : {s}\n", .{if (auteurs.serviceActif(c.priseAuteurs()))
+            "identifiés pour les fichiers et le bureau"
+        else
+            "identifiés seulement pour le bureau (service whodunnix-auteurs absent)"});
     }
 
     fn lireDate(c: Contexte, d: *depot.Depot, texte: []const u8) !i64 {
@@ -463,10 +492,10 @@ const Contexte = struct {
         defer reglages.dir.close(c.io);
 
         var numero: ?i64 = null;
-        const demande: enquete.Demande = if (e.reprendre) reprise: {
+        const demande: conduite.Demande = if (e.reprendre) reprise: {
             const dossier_enquete = try d.enqueteEnCours(c.arena) orelse return arreter("Aucune enquête à reprendre.", .{});
             numero = dossier_enquete.id;
-            break :reprise std.json.parseFromSliceLeaky(enquete.Demande, c.arena, dossier_enquete.demande, .{}) catch return error.JournalAbime;
+            break :reprise std.json.parseFromSliceLeaky(conduite.Demande, c.arena, dossier_enquete.demande, .{}) catch return error.JournalAbime;
         } else nouvelle: {
             const depuis = try c.lireDate(&d, e.depuis.?);
             // L'état présent doit être enregistré : c'est lui qui casse.
@@ -504,16 +533,18 @@ const Contexte = struct {
         var b = try c.creerBac(demande.reseau, demande.ecran_separe);
         defer b.detruire();
         const coupables = enquete.mener(.{
-            .arena = c.arena,
-            .io = c.io,
+            .s = .{
+                .arena = c.arena,
+                .io = c.io,
+                .d = &d,
+                .bac = &b,
+                .lecteur = try c.lecteurDconf(reglages.chemin),
+                .regles = reglages.regles,
+                .app = app,
+            },
             .sortie = c.sortie,
             .clavier = c.clavier,
-            .d = &d,
             .chemin_depot = try c.dossierDepot(),
-            .bac = &b,
-            .lecteur = try c.lecteurDconf(reglages.chemin),
-            .regles = reglages.regles,
-            .app = app,
         }, demande, numero) catch |err| switch (err) {
             error.AvantHistorique => return c.avantHistorique(&d),
             error.HistoriqueModifie => return arreter("L'historique a changé depuis : cette enquête ne peut plus être reprise. Lances-en une nouvelle.", .{}),
@@ -533,28 +564,19 @@ const Contexte = struct {
     fn restaurerTous(c: Contexte, d: *depot.Depot, ids: []const i64, affichage: restaurer.Affichage, oui: bool) !void {
         const reglages = try c.ouvrirReglages();
         defer reglages.dir.close(c.io);
-        for (ids) |id| restaurer.annuler(.{
+        const socle: restaurer.Socle = .{
             .arena = c.arena,
             .io = c.io,
-            .sortie = c.sortie,
-            .clavier = c.clavier,
             .d = d,
-            .chemin_depot = try c.dossierDepot(),
             .racine = reglages.dir,
             .chemin_racine = reglages.chemin,
             .regles = reglages.regles,
             .lecteur = try c.lecteurDconf(reglages.chemin),
-            .oui = oui,
-        }, id, affichage) catch |err| return switch (err) {
-            error.ChangementInconnu => arreter("Aucun changement numéro {d}.", .{id}),
-            error.VersionInconnue => arreter("La version d'avant n'est pas connue : rien n'a été modifié.", .{}),
-            error.ActuelInconnu => arreter("La version actuelle n'est pas enregistrée (élément écarté ou illisible). La remplacer serait sans retour : rien n'a été modifié.", .{}),
-            error.ChangeEntreTemps => arreter("Ce réglage vient de changer : rien n'a été modifié. Relance la commande.", .{}),
-            error.NonApplique => arreter("L'ancienne version n'est pas restée en place. Une application l'a sans doute réécrite : ferme-la et recommence.", .{}),
-            error.AutreRacine => arreter("L'historique enregistré concerne un autre dossier que {s}.", .{reglages.chemin}),
-            error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => arreter("Écriture refusée : rien n'a été modifié.", .{}),
-            error.DconfEnEchec, error.DconfAbsent => arreter("dconf n'a pas pu modifier ce réglage du bureau.", .{}),
-            else => err,
+        };
+        for (ids) |id| restaurer.annuler(socle, try c.dossierDepot(), c.sortie, c.clavier, id, affichage, oui) catch |err| switch (err) {
+            error.ChangementInconnu => return arreter("Aucun changement numéro {d}.", .{id}),
+            error.AutreRacine => return arreter("L'historique enregistré concerne un autre dossier que {s}.", .{reglages.chemin}),
+            else => return arreter("{s}", .{restaurer.expliquer(err) orelse return err}),
         };
     }
 
@@ -616,6 +638,30 @@ const Contexte = struct {
         }
     }
 
+    fn lirePaquets(c: Contexte, depuis_ns: i64, app: ?[]const u8) ![]paquets.Evenement {
+        const tous = try paquets.lire(c.arena, c.io, paquets.dossier_journaux, depuis_ns, std.math.maxInt(i64));
+        const nom = app orelse return tous;
+        var gardes: usize = 0;
+        for (tous) |e| if (e.concerne(nom)) {
+            tous[gardes] = e;
+            gardes += 1;
+        };
+        return tous[0..gardes];
+    }
+
+    fn montrerPaquets(c: Contexte, p: Periode) !void {
+        // Le journal des paquets existe même sans historique de réglages.
+        var ouvert: ?depot.Depot = c.ouvrirDepot(false) catch |err| if (err == error.DepotAbsent) null else return err;
+        defer if (ouvert) |*d| d.fermer();
+        const bilan = if (ouvert) |*d| try d.resumer() else null;
+        const depuis_ns = if (p.depuis) |texte|
+            (if (ouvert) |*d| try c.lireDate(d, texte) else return error.DepotAbsent)
+        else if (bilan) |r| r.debut_ns else 0;
+        const liste = try c.lirePaquets(depuis_ns, p.app);
+        if (liste.len == 0) return c.sortie.writeAll("Aucun paquet n'a changé sur cette période.\n");
+        try paquets.lister(c.sortie, liste);
+    }
+
     fn montrerHistorique(c: Contexte, app: ?[]const u8, depuis: ?[]const u8) !void {
         var d = try c.ouvrirDepot(false);
         defer d.fermer();
@@ -632,7 +678,8 @@ const Contexte = struct {
         }
 
         const liste = try d.changements(c.arena, depuis_ns, app);
-        try historique.lister(c.sortie, c.arena, &d, liste, try d.reperes(c.arena, depuis_ns));
+        const evenements = try c.lirePaquets(@max(depuis_ns, r.debut_ns), app);
+        try historique.lister(c.sortie, c.arena, &d, liste, try d.reperes(c.arena, depuis_ns), evenements);
         if (liste.len == 0) return c.sortie.writeAll("Aucun changement enregistré sur cette période.\n");
         try c.sortie.writeAll("\nLignes changées : whodunnix historique NUMÉRO\n");
     }
@@ -688,7 +735,11 @@ test {
     _ = bac;
     _ = @import("recherche.zig");
     _ = enquete;
+    _ = conduite;
     _ = restaurer;
+    _ = paquets;
+    _ = auteurs;
+    _ = @import("programme.zig");
 }
 
 test "enquete : arguments" {

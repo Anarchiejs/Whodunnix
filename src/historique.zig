@@ -7,12 +7,13 @@ const depot = @import("depot.zig");
 const dates = @import("dates.zig");
 const filtre = @import("filtre.zig");
 const dconf = @import("dconf.zig");
+const paquets = @import("paquets.zig");
 
-pub fn lister(w: *Io.Writer, arena: Allocator, d: *depot.Depot, changements: []const depot.Changement, reperes: []const depot.Repere) !void {
+pub fn lister(w: *Io.Writer, arena: Allocator, d: *depot.Depot, changements: []const depot.Changement, reperes: []const depot.Repere, evenements: []const paquets.Evenement) !void {
     var dernier_jour: ?i64 = null;
-    var r: usize = 0;
+    var annexes: Annexes = .{ .reperes = reperes, .evenements = evenements };
     for (changements) |c| {
-        while (r < reperes.len and reperes[r].date_ns < c.date_ns) : (r += 1) try ligneRepere(w, reperes[r], &dernier_jour);
+        try annexes.ecrireAvant(w, c.date_ns, &dernier_jour);
         try entete(w, c.date_ns, &dernier_jour);
         try w.print("  {d:>6}  ", .{@as(u64, @intCast(c.id))});
         try dates.ecrireHeure(w, c.date_ns);
@@ -23,6 +24,10 @@ pub fn lister(w: *Io.Writer, arena: Allocator, d: *depot.Depot, changements: []c
         if (c.raison) |raison| {
             const texte = if (std.meta.stringToEnum(filtre.Raison, raison)) |connue| connue.texte() else raison;
             try w.print("  ({s})", .{texte});
+        }
+        if (c.auteur) |auteur| {
+            try w.writeAll("  par ");
+            try ecrirePropre(w, auteur);
         }
         // Une clé tient sur une ligne : autant montrer directement ce qui a changé.
         if (std.mem.startsWith(u8, c.chemin, dconf.prefixe) and (c.type == .modifie or c.type == .cree)) {
@@ -36,8 +41,35 @@ pub fn lister(w: *Io.Writer, arena: Allocator, d: *depot.Depot, changements: []c
         }
         try w.writeByte('\n');
     }
-    for (reperes[r..]) |repere| try ligneRepere(w, repere, &dernier_jour);
+    try annexes.ecrireAvant(w, std.math.maxInt(i64), &dernier_jour);
 }
+
+/// Repères et paquets, à glisser entre les changements selon leur date.
+const Annexes = struct {
+    reperes: []const depot.Repere,
+    evenements: []const paquets.Evenement,
+
+    fn ecrireAvant(a: *Annexes, w: *Io.Writer, date_ns: i64, dernier_jour: *?i64) !void {
+        while (true) {
+            const repere = if (a.reperes.len > 0) a.reperes[0].date_ns else std.math.maxInt(i64);
+            const paquet = if (a.evenements.len > 0) a.evenements[0].date_ns else std.math.maxInt(i64);
+            if (@min(repere, paquet) >= date_ns) return;
+            if (repere <= paquet) {
+                try ligneRepere(w, a.reperes[0], dernier_jour);
+                a.reperes = a.reperes[1..];
+            } else {
+                const lot = paquets.suite(a.evenements);
+                try entete(w, paquet, dernier_jour);
+                try w.writeAll(" paquets  ");
+                try dates.ecrireHeure(w, paquet);
+                try w.writeAll("  ");
+                try paquets.resumer(w, lot);
+                try w.writeByte('\n');
+                a.evenements = a.evenements[lot.len..];
+            }
+        }
+    }
+};
 
 fn ecrireCourt(w: *Io.Writer, texte: []const u8) !void {
     const largeur = 40;
@@ -48,7 +80,7 @@ fn ecrireCourt(w: *Io.Writer, texte: []const u8) !void {
     try w.writeAll("…");
 }
 
-fn entete(w: *Io.Writer, date_ns: i64, dernier_jour: *?i64) !void {
+pub fn entete(w: *Io.Writer, date_ns: i64, dernier_jour: *?i64) !void {
     if (dernier_jour.*) |jour| if (dates.memeJour(jour, date_ns)) return;
     if (dernier_jour.* != null) try w.writeByte('\n');
     try dates.ecrireJour(w, date_ns);
@@ -71,6 +103,10 @@ pub fn detailler(w: *Io.Writer, arena: Allocator, io: Io, d: *depot.Depot, chemi
     try dates.ecrireJour(w, apres.date_ns);
     try w.writeAll(" à ");
     try dates.ecrireHeure(w, apres.date_ns);
+    if (apres.auteur) |auteur| {
+        try w.writeAll(" par ");
+        try ecrirePropre(w, auteur);
+    }
     try w.writeAll("\n\n");
 
     if (apres.type == .arret) return w.writeAll("Le contenu n'est plus enregistré depuis ce moment.\n");

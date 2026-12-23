@@ -238,8 +238,9 @@ pub const Bac = struct {
             .stdin = if (app.terminal) .inherit else .ignore,
             .stdout = canal,
             .stderr = canal,
+            // Ctrl+C ne doit atteindre que ce programme, qui arrête l'essai proprement.
+            .pgid = if (app.terminal) null else 0,
         }) catch |err| return if (err == error.FileNotFound) error.BwrapAbsent else err;
-        en_cours.store(enfant.id.?, .seq_cst);
         return .{ .bac = b, .enfant = enfant, .ecran = ecran };
     }
 
@@ -271,10 +272,16 @@ pub const Essai = struct {
         return linux.errno(rc) == .SUCCESS and std.mem.readInt(i32, std.mem.asBytes(&info)[0..4], .native) == 0;
     }
 
-    /// Attend que l'application se termine d'elle-même.
+    /// Attend que l'application se termine d'elle-même, ou que l'utilisateur coupe l'essai.
     pub fn attendre(e: *Essai) !Resultat {
+        while (e.vivant()) {
+            if (interrompu.load(.seq_cst)) {
+                e.arreter();
+                return .interrompu;
+            }
+            try e.bac.io.sleep(.fromMilliseconds(20), .awake);
+        }
         const fin = e.enfant.wait(e.bac.io);
-        en_cours.store(0, .seq_cst);
         if (e.ecran) |*ecran| ecran.kill(e.bac.io);
         _ = try fin;
         return e.lireResultat();
@@ -283,8 +290,17 @@ pub const Essai = struct {
     /// Coupe l'application et tout ce qu'elle a lancé : le noyau s'en charge
     /// quand le premier processus du bac disparaît.
     pub fn arreter(e: *Essai) void {
+        // Pendant sa préparation, bwrap n'a pas encore lié son processus intérieur à lui :
+        // coupé à cet instant, il laisserait l'application lui survivre.
+        for (0..150) |_| {
+            if (!e.vivant()) break;
+            e.bac.dir.access(e.bac.io, "signal/debut", .{}) catch {
+                e.bac.io.sleep(.fromMilliseconds(20), .awake) catch break;
+                continue;
+            };
+            break;
+        }
         e.enfant.kill(e.bac.io);
-        en_cours.store(0, .seq_cst);
         if (e.ecran) |*ecran| ecran.kill(e.bac.io);
     }
 
@@ -359,16 +375,11 @@ fn nettoyerRestes(arena: Allocator, io: Io, travail: []const u8) !void {
     for (restes.items) |nom| dir.deleteTree(io, nom) catch {};
 }
 
-/// Le bac en cours, pour l'arrêter proprement sur Ctrl+C.
-var en_cours: std.atomic.Value(linux.pid_t) = .init(0);
-
 /// L'utilisateur a demandé l'arrêt.
 pub var interrompu: std.atomic.Value(bool) = .init(false);
 
 fn surSignal(_: linux.SIG) callconv(.c) void {
     interrompu.store(true, .seq_cst);
-    const pid = en_cours.load(.seq_cst);
-    if (pid > 0) _ = linux.kill(pid, .KILL);
 }
 
 /// Ctrl+C coupe l'essai, mais laisse le programme effacer son dossier de travail.

@@ -11,6 +11,7 @@ const sqlite = @import("sqlite");
 const filtre = @import("filtre.zig");
 const balayage = @import("balayage.zig");
 const dconf = @import("dconf.zig");
+const Auteurs = @import("auteurs.zig").Auteurs;
 const Element = balayage.Element;
 
 pub const Type = enum {
@@ -65,6 +66,8 @@ pub const Changement = struct {
     chemin: []const u8,
     app: []const u8,
     raison: ?[]const u8,
+    /// Programme à l'origine du changement, s'il est connu.
+    auteur: ?[]const u8,
     /// `null` pour une suppression ou un arrêt du suivi.
     version: ?Version,
 
@@ -142,6 +145,7 @@ pub const Demande = struct {
     chemin_racine: []const u8,
     regles: filtre.Regles,
     bureau: Bureau,
+    auteurs: ?*const Auteurs = null,
     portee: union(enum) {
         tout,
         /// Seulement ces chemins, après au moins un balayage complet.
@@ -192,10 +196,14 @@ const schema =
     \\CREATE TABLE repere (id INTEGER PRIMARY KEY, date_ns INTEGER NOT NULL, texte TEXT NOT NULL);
     \\CREATE TABLE bavard (chemin TEXT PRIMARY KEY, nombre INTEGER NOT NULL, jusqu_ns INTEGER NOT NULL) WITHOUT ROWID;
     \\
-++ tables_enquete ++
-    \\PRAGMA user_version = 4;
+++ tables_enquete ++ colonne_auteur ++
+    \\PRAGMA user_version = 5;
 ;
-const version_schema = 4;
+const version_schema = 5;
+
+/// Version 5 : le programme à l'origine de chaque changement.
+const colonne_auteur = "ALTER TABLE changement ADD COLUMN auteur TEXT;\n";
+const migration_4_vers_5 = colonne_auteur ++ "PRAGMA user_version = 5;";
 
 /// Version 4 : les enquêtes, pour les reprendre après une interruption.
 const tables_enquete =
@@ -283,9 +291,10 @@ pub const Depot = struct {
         errdefer depot.annuler();
         switch ((try depot.db.one(i64, "PRAGMA user_version", .{}, .{})).?) {
             0 => try sql(&depot.db, schema),
-            1 => try sql(&depot.db, migration_1_vers_2 ++ migration_2_vers_3 ++ migration_3_vers_4),
-            2 => try sql(&depot.db, migration_2_vers_3 ++ migration_3_vers_4),
-            3 => try sql(&depot.db, migration_3_vers_4),
+            1 => try sql(&depot.db, migration_1_vers_2 ++ migration_2_vers_3 ++ migration_3_vers_4 ++ migration_4_vers_5),
+            2 => try sql(&depot.db, migration_2_vers_3 ++ migration_3_vers_4 ++ migration_4_vers_5),
+            3 => try sql(&depot.db, migration_3_vers_4 ++ migration_4_vers_5),
+            4 => try sql(&depot.db, migration_4_vers_5),
             version_schema => {},
             else => return error.DepotTropRecent,
         }
@@ -488,7 +497,7 @@ pub const Depot = struct {
         const fin = d.maintenant();
         const dernier_repere = (try d.db.one(i64, "SELECT coalesce(max(date_ns), 0) FROM repere", .{}, .{})).?;
         const plancher = @max(if (suivi) |s| s.dernier_ns else 0, dernier_repere);
-        for (a_faire.items) |ajout| try d.inserer(ajout, dater(ajout, plancher, fin));
+        for (a_faire.items) |ajout| try d.inserer(ajout, dater(ajout, plancher, fin), auteurDe(demande, ajout, fin));
         try d.enregistrerEcartes(anciens_ecartes, ecartes);
 
         if (suivi == null) {
@@ -529,7 +538,15 @@ pub const Depot = struct {
         return @max(date, ajout.apres_ns + 1);
     }
 
-    fn inserer(d: *Depot, ajout: AFaire, date_ns: i64) !void {
+    fn auteurDe(demande: Demande, ajout: AFaire, fin: i64) ?[]const u8 {
+        const auteurs = demande.auteurs orelse return null;
+        return switch (ajout.type) {
+            .cree, .modifie, .supprime => auteurs.de(ajout.chemin, fin),
+            .depart, .arret, .reprise => null, // personne n'a rien modifié
+        };
+    }
+
+    fn inserer(d: *Depot, ajout: AFaire, date_ns: i64, auteur: ?[]const u8) !void {
         const element = ajout.element orelse nouveau: {
             try d.db.exec("INSERT INTO element (chemin, app) VALUES (?, ?)", .{}, .{ ajout.chemin, ajout.app });
             break :nouveau d.db.getLastInsertRowID();
@@ -538,9 +555,9 @@ pub const Depot = struct {
         const empreinte: ?[]const u8 = if (ajout.version) |*v| &v.empreinte else null;
         const droits: ?i64 = if (ajout.version) |v| v.droits else null;
         try d.db.exec(
-            "INSERT INTO changement (element, date_ns, type, genre, empreinte, droits, raison) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO changement (element, date_ns, type, genre, empreinte, droits, raison, auteur) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             .{},
-            .{ element, date_ns, @as([]const u8, @tagName(ajout.type)), genre, empreinte, droits, ajout.raison },
+            .{ element, date_ns, @as([]const u8, @tagName(ajout.type)), genre, empreinte, droits, ajout.raison, auteur },
         );
     }
 
@@ -635,6 +652,7 @@ pub const Depot = struct {
         chemin: []const u8,
         app: []const u8,
         raison: ?[]const u8,
+        auteur: ?[]const u8,
         genre: ?[]const u8,
         empreinte: ?[]const u8,
         droits: ?i64,
@@ -665,12 +683,13 @@ pub const Depot = struct {
                 .chemin = l.chemin,
                 .app = l.app,
                 .raison = l.raison,
+                .auteur = l.auteur,
                 .version = try l.version(),
             };
         }
     };
 
-    const colonnes = "SELECT c.id, c.element, c.date_ns, c.type, e.chemin, e.app, c.raison, c.genre, c.empreinte, c.droits " ++
+    const colonnes = "SELECT c.id, c.element, c.date_ns, c.type, e.chemin, e.app, c.raison, c.auteur, c.genre, c.empreinte, c.droits " ++
         "FROM changement c JOIN element e ON e.id = c.element ";
 
     fn lignes(d: *Depot, arena: Allocator, comptime suite: []const u8, valeurs: anytype) ![]Ligne {
@@ -836,6 +855,11 @@ pub const Depot = struct {
             \\SELECT count(*) FROM changement s JOIN changement c ON s.element = c.element
             \\WHERE c.id = ? AND (s.date_ns, s.id) > (c.date_ns, c.id)
         , .{}, .{id})).?;
+    }
+
+    /// Augmente à chaque enregistrement : sert à savoir s'il y a du nouveau.
+    pub fn dernierNumero(d: *Depot) !i64 {
+        return (try d.db.one(i64, "SELECT coalesce(max(id), 0) FROM changement", .{}, .{})).?;
     }
 
     pub fn dernierChangement(d: *Depot, chemin: []const u8) !?i64 {

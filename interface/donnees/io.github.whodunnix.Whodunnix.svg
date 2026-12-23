@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="fond" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ab78f7"/><stop offset="1" stop-color="#6a2fd0"/></linearGradient>
+    <clipPath id="verre"><circle cx="56" cy="55" r="29"/></clipPath>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="27" fill="url(#fond)"/>
+  <!-- Une loupe sur les suspects, dont un seul coupable. -->
+  <line x1="80" y1="79" x2="99" y2="98" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="56" cy="55" r="29" fill="#2f1f55"/>
+  <g clip-path="url(#verre)">
+    <rect x="33" y="55" width="12" height="40" rx="5" fill="#a98be0"/>
+    <rect x="50" y="38" width="12" height="57" rx="5" fill="#ff9d4d"/>
+    <rect x="67" y="60" width="12" height="40" rx="5" fill="#a98be0"/>
+  </g>
+  <circle cx="56" cy="55" r="32" fill="none" stroke="#ffffff" stroke-width="8"/>
+</svg>
